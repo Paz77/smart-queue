@@ -4,6 +4,7 @@
 //
 //   const visits = await api.get('/me/history', { params: { organizationId: org.id } })
 //   await api.post('/services/svc-it/queue', { body: { priority: 'normal' } })
+//   await api.download(`/organizations/${org.id}/reports/users.csv`, { params: { from, to } })
 //
 // Paths are relative to /api. The signed-in token is attached automatically,
 // and any error response becomes an ApiError carrying its per-field messages.
@@ -79,7 +80,9 @@ async function toApiError(response) {
   return new ApiError(response.status, 'error', response.statusText || 'Something went wrong.')
 }
 
-async function request(method, path, { body, params, signal } = {}) {
+// Sends a request and returns the response once it is OK. Shared by request
+// (JSON) and download (files), so both attach the token and fail the same way.
+async function send(method, path, { body, params, signal } = {}) {
   const token = getToken()
 
   let response
@@ -100,10 +103,43 @@ async function request(method, path, { body, params, signal } = {}) {
   }
 
   if (!response.ok) throw await toApiError(response)
+  return response
+}
+
+async function request(method, path, options) {
+  const response = await send(method, path, options)
 
   // 204 for logout, read-all and the other endpoints that return nothing.
   if (response.status === 204) return null
   return response.json()
+}
+
+// The file name from a header like: attachment; filename="queuesmart-users.csv"
+// Null when there is no such header, so the caller's own name is used instead.
+function filenameFrom(response) {
+  const header = response.headers.get('Content-Disposition') ?? ''
+  const match = header.match(/filename="?([^";]+)"?/i)
+  return match ? match[1].trim() : null
+}
+
+// Fetches a file (a CSV report, say) with the signed-in token and saves it.
+// A plain <a href> link can't send the token, so the file is fetched as a Blob
+// and saved by clicking a temporary <a download>. Throws an ApiError like the
+// other calls.
+async function download(path, { params, filename, signal } = {}) {
+  const response = await send('GET', path, { params, signal })
+  const blob = await response.blob()
+
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filenameFrom(response) ?? filename ?? 'download'
+  // Some browsers ignore clicks on links that are not in the page.
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  // Revoking straight away can cancel the save in some browsers; a minute later it is long done.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 export const api = {
@@ -112,4 +148,5 @@ export const api = {
   patch: (path, options) => request('PATCH', path, options),
   put: (path, options) => request('PUT', path, options),
   delete: (path, options) => request('DELETE', path, options),
+  download: (path, options) => download(path, options),
 }
