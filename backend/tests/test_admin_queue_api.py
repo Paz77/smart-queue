@@ -88,7 +88,7 @@ def test_view_shows_names_priority_and_wait(admin_client):
         ("Jordan Lee", 4, "waiting"),
         ("Sam Okafor", 5, "waiting"),
     ]
-    assert [e["estimatedWait"] for e in queue["entries"]] == [15, 30, 45, 60, 75]
+    assert [e["estimatedWait"] for e in queue["entries"]] == [11, 22, 33, 44, 55]  # Advising's demo pace
 
 
 # --- serving

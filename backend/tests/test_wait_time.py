@@ -1,19 +1,35 @@
 """Wait-time estimation: the arithmetic, and the pace learned from recent visits.
 
-The seed has no visits in the last 14 days, so every seeded service starts on its
-expected_duration. The pace tests add served visits of their own.
+Every test here starts with no recent history: the no_demo_history fixture clears the
+seed's demo visits, so each test sees only the visits it adds, whatever today's date is.
+How the seeded demo history plays out is tested in test_services.py.
 """
 
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlmodel import col, select
 
 from app.logic import queue_engine, wait_time
 from app.logic.wait_time import MAX_GAP_MINUTES, MIN_SAMPLES, Pace, estimate_wait, pace, wait_for
 from app.models import Service, Visit
+from app.seed import DEMO_PACE
 
 NOW = datetime(2026, 12, 4, 15, 0, tzinfo=timezone.utc)
 NORTHGATE_SERVICES = "/api/organizations/org-northgate/services"
+
+
+@pytest.fixture(autouse=True)
+def no_demo_history(session):
+    """Remove the seed's demo visits. Jordan's own visits are months old, so they never count."""
+    for visit in session.exec(select(Visit).where(col(Visit.id).startswith("v-demo-"))).all():
+        session.delete(visit)
+    session.commit()
+
+
+def test_demo_history_is_cleared(session):
+    for service_id in DEMO_PACE:
+        assert pace(session, session.get(Service, service_id)).basis == "expected"
 
 
 def called_at(session, service_id, *minutes, now=NOW, outcome="served"):
@@ -90,7 +106,7 @@ def test_no_history_uses_the_set_duration(session):
         ("svc-pharmacy", 5, 25),  # 5
     ],
 )
-def test_seeded_services_start_on_their_set_duration(session, service_id, position, expected):
+def test_without_history_services_use_their_set_duration(session, service_id, position, expected):
     assert wait_for(session, session.get(Service, service_id), position) == expected
 
 

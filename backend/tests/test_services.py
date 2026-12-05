@@ -5,6 +5,7 @@ from sqlmodel import select
 
 from app.logic import queue_engine, services
 from app.models import Notification, Service
+from app.seed import DEMO_PACE
 
 NORTHGATE_SERVICES = "/api/organizations/org-northgate/services"
 ADVISING = "/api/services/svc-advising"
@@ -50,9 +51,22 @@ def test_list_shows_line_length_and_wait(user_client):
     ]
     assert all(set(s) == SERVICE_KEYS for s in listed)
 
+    # Waits use the pace learned from the seed's demo history (see DEMO_PACE in seed.py).
     advising, registrar = listed[0], listed[4]
-    assert (advising["queueLength"], advising["estimatedWait"]) == (5, 6 * 15)  # a new joiner would be 6th
-    assert (registrar["queueLength"], registrar["estimatedWait"]) == (0, 8)
+    assert (advising["queueLength"], advising["estimatedWait"]) == (5, 6 * 11)  # a new joiner would be 6th
+    assert (registrar["queueLength"], registrar["estimatedWait"]) == (0, 6)
+
+
+def test_seeded_services_use_their_demo_pace(user_client):
+    """Open services learn the pace of their demo history; closed ones have none and keep their set duration."""
+    for organization in ("org-northgate", "org-riverside"):
+        for service in user_client.get(f"/api/organizations/{organization}/services").json():
+            pace = (service["minutesPerPerson"], service["paceBasis"])
+            if service["id"] in DEMO_PACE:
+                assert pace == (DEMO_PACE[service["id"]], "history"), service["id"]
+                assert service["minutesPerPerson"] < service["expectedDuration"]
+            else:
+                assert pace == (service["expectedDuration"], "expected"), service["id"]
 
 
 def test_list_only_shows_that_organization(admin_client):
@@ -154,7 +168,8 @@ def test_update_changes_only_what_was_sent(admin_client, session):
     response = admin_client.patch(ADVISING, json={"name": "Advising", "expectedDuration": 30, "description": None})
     assert response.status_code == 200, response.text
     updated = response.json()
-    assert (updated["name"], updated["expectedDuration"], updated["estimatedWait"]) == ("Advising", 30, 6 * 30)
+    # The wait still uses the pace learned from history (11), not the new set duration.
+    assert (updated["name"], updated["expectedDuration"], updated["estimatedWait"]) == ("Advising", 30, 6 * 11)
     assert updated["description"] == "Course planning, degree audits and registration holds."
     assert (updated["priority"], updated["isOpen"]) == ("high", True)
 
