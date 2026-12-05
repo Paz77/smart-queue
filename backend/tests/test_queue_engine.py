@@ -188,7 +188,7 @@ def test_joining_in_another_organization_is_allowed(session):
 
 def test_join_announces_and_notifies(session, calls, monkeypatch):
     # A made-up wait, so a wrong position can't hide behind a 0-minute estimate.
-    monkeypatch.setattr(wait_time, "estimate_wait", lambda position, service: position * 100)
+    monkeypatch.setattr(wait_time, "estimate_wait", lambda position, minutes_per_person: position * 100)
     visitor = new_visitor(session)
     queue_engine.join(session, visitor, session.get(Service, ADVISING))
     assert calls.announce == [(ADVISING, SEED_POSITIONS)]

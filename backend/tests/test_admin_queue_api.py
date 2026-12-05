@@ -102,9 +102,10 @@ def test_serve_next_calls_the_front_of_the_line(admin_client, session):
     assert len(queue["entries"]) == 4
     assert queue["lastCalled"]["userName"] == "Priya Shah"
 
-    visit = session.exec(select(Visit).where(Visit.user_id == "u-2", Visit.outcome == "served")).one()
+    # Priya also has demo history, so find this visit through last_called_visit_id.
+    visit = session.get(Visit, session.get(Service, "svc-advising").last_called_visit_id)
+    assert (visit.user_id, visit.outcome) == ("u-2", "served")
     assert visit.served_at is not None
-    assert session.get(Service, "svc-advising").last_called_visit_id == visit.id
     assert "It is your turn" in titles_for(session, "u-2")
     assert "Almost your turn" in titles_for(session, "u-4")  # Elena moved from 3rd to 2nd
 

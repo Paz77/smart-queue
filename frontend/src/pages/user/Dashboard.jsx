@@ -11,7 +11,7 @@ import { useNotifications } from '../../context/notifications'
 import { useOrganization } from '../../context/organization'
 import { useQueue } from '../../context/queue'
 import { useServices } from '../../context/services'
-import { formatRelative, formatTime, formatWait, minutesBetween, ordinal } from '../../utils/format'
+import { formatRelative, formatTime, formatWait, minutesBetween, ordinal, paceLabel } from '../../utils/format'
 import { STATUS_META } from '../../utils/status'
 
 const STATUS_HINT = {
@@ -262,7 +262,7 @@ function OpenTile({ service, isShortest }) {
       <LineMeter waiting={service.waiting} label={service.waiting === 0 ? 'No one in line' : `${service.waiting} in line`} />
 
       <div className="mt-4 flex flex-1 items-end justify-between gap-3 border-t border-line pt-3 text-xs">
-        <span className="text-ink-subtle tabular-nums">About {service.expectedDuration} min per person</span>
+        <span className="text-ink-subtle tabular-nums">{paceLabel(service)}</span>
         <span className="inline-flex items-center gap-1 font-medium text-accent">
           {service.action}
           <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
@@ -302,7 +302,7 @@ function ClosedTile({ service, people }) {
       <LineMeter waiting={service.waiting} label={stillWaiting} muted />
 
       <div className="mt-4 flex flex-1 items-end justify-between gap-3 border-t border-dashed border-line-strong pt-3 text-xs">
-        <span className="text-ink-subtle tabular-nums">About {service.expectedDuration} min per person</span>
+        <span className="text-ink-subtle tabular-nums">{paceLabel(service)}</span>
         {service.isMine ? (
           <span className="inline-flex items-center gap-1 font-medium text-accent">
             View status

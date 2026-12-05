@@ -26,6 +26,23 @@ export function estimateWait(position, expectedDuration) {
   return position * expectedDuration
 }
 
+// Minutes per person the server's wait estimates use: learned from recent visits
+// when there are enough of them, otherwise the service's set duration.
+export function minutesPerPerson(service) {
+  return service.minutesPerPerson ?? service.expectedDuration
+}
+
+// Where those minutes came from: "based on 24 recent visits", or '' for the set duration.
+export function paceSource(service) {
+  return service.paceBasis === 'history' ? `based on ${service.paceSampleSize} recent visits` : ''
+}
+
+// "About 11 min per person, based on 24 recent visits" or "About 15 min per person"
+export function paceLabel(service) {
+  const source = paceSource(service)
+  return `About ${minutesPerPerson(service)} min per person${source ? `, ${source}` : ''}`
+}
+
 export function formatRelative(iso, now = Date.now()) {
   const minutes = Math.floor((now - new Date(iso)) / 60_000)
   if (minutes < 1) return 'Just now'

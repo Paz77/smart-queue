@@ -62,6 +62,9 @@ class ServicePublic(SQLModel):
     is_open: bool  # from the queue's status
     queue_length: int  # people waiting now
     estimated_wait: int  # minutes, for someone joining now
+    minutes_per_person: int  # the pace estimated_wait uses
+    pace_basis: str  # "history" (learned from recent visits) or "expected" (expected_duration)
+    pace_sample_size: int  # how many recent gaps between calls the pace is based on; 0 for "expected"
 
 
 # --- The admin's view of a line (Queue Management screen)

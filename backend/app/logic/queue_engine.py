@@ -60,7 +60,7 @@ def join(session: Session, user: User, service: Service, priority: str = "normal
     _renumber(current)
 
     notifications.announce_line_changes(session, service, before)
-    wait = format_wait(wait_time.estimate_wait(entry.position, service))
+    wait = format_wait(wait_time.wait_for(session, service, entry.position))
     notifications.notify(
         session,
         user.id,

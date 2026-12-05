@@ -10,7 +10,7 @@ import { PageHeader } from '../../components/PageHeader'
 import { useOrganization } from '../../context/organization'
 import { useQueue } from '../../context/queue'
 import { useServices } from '../../context/services'
-import { formatTime, formatWait, ordinal } from '../../utils/format'
+import { formatTime, formatWait, ordinal, paceLabel } from '../../utils/format'
 import { required } from '../../utils/validation'
 
 const SPOT_LIMIT = 8
@@ -319,8 +319,7 @@ function WaitSummary({ service, priority }) {
         <SpotRow ahead={spot - 1} />
       </div>
       <p className="mt-3 text-xs text-ink-muted tabular-nums">
-        Your turn around <span className="font-medium text-ink">~{turnAt}</span> · About{' '}
-        {service.expectedDuration} min per person
+        Your turn around <span className="font-medium text-ink">~{turnAt}</span> · {paceLabel(service)}
       </p>
     </div>
   )

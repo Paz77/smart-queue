@@ -11,6 +11,7 @@ ADVISING = "/api/services/svc-advising"
 SERVICE_KEYS = {
     "id", "organizationId", "name", "description", "expectedDuration",
     "priority", "isOpen", "queueLength", "estimatedWait",
+    "minutesPerPerson", "paceBasis", "paceSampleSize",
 }
 NEW_SERVICE = {"name": "Housing", "description": "Room changes and move-in questions.", "expectedDuration": 12, "priority": "low"}
 

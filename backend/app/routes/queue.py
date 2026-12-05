@@ -25,7 +25,7 @@ def check_organization(session: Session, organization_id: str) -> None:
 
 def entry_out(session: Session, entry: QueueEntry) -> QueueEntryPublic:
     service = queue_engine.service_of(session, entry)
-    wait = wait_time.estimate_wait(entry.position, service)
+    wait = wait_time.wait_for(session, service, entry.position)
     return QueueEntryPublic.model_validate(entry, update={"service_id": service.id, "estimated_wait": wait})
 
 
@@ -39,6 +39,7 @@ def view_line(
     current = queue_engine.line(session, service.id)
     normal_position = queue_engine.join_position(current, "normal")
     priority_position = queue_engine.join_position(current, "priority")
+    minutes_per_person = wait_time.pace(session, service).minutes_per_person
     spots = [QueueSpot(id=e.id, position=e.position, status=e.status, is_me=e.user_id == user.id) for e in current]
     return QueueLine(
         service_id=service.id,
@@ -46,9 +47,9 @@ def view_line(
         length=len(current),
         entries=spots,
         join_position=normal_position,
-        join_wait=wait_time.estimate_wait(normal_position, service),
+        join_wait=wait_time.estimate_wait(normal_position, minutes_per_person),
         priority_join_position=priority_position,
-        priority_join_wait=wait_time.estimate_wait(priority_position, service),
+        priority_join_wait=wait_time.estimate_wait(priority_position, minutes_per_person),
     )
 
 

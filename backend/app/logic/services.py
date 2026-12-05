@@ -93,17 +93,25 @@ def set_open(session: Session, service: Service, is_open: bool) -> None:
 def to_public(session: Session, service: Service) -> ServicePublic:
     """The service plus whether its queue is open, its line length and the wait for someone joining now."""
     current = queue_engine.line(session, service.id)
-    wait = wait_time.estimate_wait(queue_engine.join_position(current, "normal"), service)
-    extra = {"is_open": queue_engine.is_open(session, service), "queue_length": len(current), "estimated_wait": wait}
+    pace = wait_time.pace(session, service)
+    extra = {
+        "is_open": queue_engine.is_open(session, service),
+        "queue_length": len(current),
+        "estimated_wait": wait_time.estimate_wait(queue_engine.join_position(current, "normal"), pace.minutes_per_person),
+        "minutes_per_person": pace.minutes_per_person,
+        "pace_basis": pace.basis,
+        "pace_sample_size": pace.sample_size,
+    }
     return ServicePublic.model_validate(service, update=extra)
 
 
 def admin_queue(session: Session, service: Service) -> AdminQueue:
     """The line as admins see it: names, priority and wait, plus who was called last."""
     entries = []
+    minutes_per_person = wait_time.pace(session, service).minutes_per_person
     for entry in queue_engine.line(session, service.id):
         user = session.get(User, entry.user_id)
-        wait = wait_time.estimate_wait(entry.position, service)
+        wait = wait_time.estimate_wait(entry.position, minutes_per_person)
         entries.append(AdminQueueEntry.model_validate(entry, update={"user_name": user.profile.full_name, "estimated_wait": wait}))
     return AdminQueue(service=to_public(session, service), entries=entries, last_called=last_called(session, service))
 

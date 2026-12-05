@@ -1,29 +1,47 @@
-"""Wait-time estimation.
+"""Wait-time estimation: the arithmetic, and the pace learned from recent visits.
 
-estimate_wait is pure arithmetic, so most of these build a Service directly
-rather than going through the database. The last few use the seeded services to
-check the numbers the UI actually shows.
+The seed has no visits in the last 14 days, so every seeded service starts on its
+expected_duration. The pace tests add served visits of their own.
 """
+
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.logic import queue_engine
-from app.logic.wait_time import estimate_wait
-from app.models import Service
+from app.logic import queue_engine, wait_time
+from app.logic.wait_time import MAX_GAP_MINUTES, MIN_SAMPLES, Pace, estimate_wait, pace, wait_for
+from app.models import Service, Visit
+
+NOW = datetime(2026, 12, 4, 15, 0, tzinfo=timezone.utc)
+NORTHGATE_SERVICES = "/api/organizations/org-northgate/services"
 
 
-def service(expected_duration: int) -> Service:
-    """A throwaway service with the only field estimate_wait reads."""
-    return Service(
-        organization_id="org-northgate",
-        name="Test Service",
-        description="For tests.",
-        expected_duration=expected_duration,
-    )
+def called_at(session, service_id, *minutes, now=NOW, outcome="served"):
+    """Record people served at the service, each at that many minutes before now."""
+    for offset in minutes:
+        served_at = now - timedelta(minutes=offset)
+        session.add(
+            Visit(
+                user_id="u-2",
+                service_id=service_id,
+                joined_at=served_at - timedelta(minutes=30),
+                served_at=served_at if outcome == "served" else None,
+                outcome=outcome,
+            )
+        )
+    session.commit()
+
+
+def every(gap, count, start=0):
+    """count call times, gap minutes apart, the last one start minutes ago."""
+    return [start + gap * i for i in range(count)]
+
+
+# --- estimate_wait: place in line times minutes per person
 
 
 @pytest.mark.parametrize(
-    ("position", "duration", "expected"),
+    ("position", "minutes", "expected"),
     [
         (1, 15, 15),  # front of the line still waits one slot
         (2, 15, 30),
@@ -33,41 +51,33 @@ def service(expected_duration: int) -> Service:
         (10, 8, 80),
     ],
 )
-def test_wait_is_position_times_duration(position, duration, expected):
-    assert estimate_wait(position, service(duration)) == expected
+def test_wait_is_position_times_pace(position, minutes, expected):
+    assert estimate_wait(position, minutes) == expected
 
 
 @pytest.mark.parametrize("position", [0, -1, -10])
 def test_called_or_invalid_positions_wait_zero(position):
     """Position 0 is someone who has been called, so there is nothing left to wait."""
-    assert estimate_wait(position, service(15)) == 0
+    assert estimate_wait(position, 15) == 0
 
 
 def test_wait_grows_by_one_slot_per_place():
-    """Each extra place in line adds exactly one service duration."""
-    svc = service(12)
-    waits = [estimate_wait(position, svc) for position in range(1, 6)]
+    waits = [estimate_wait(position, 12) for position in range(1, 6)]
     assert waits == [12, 24, 36, 48, 60]
-    assert all(later - earlier == 12 for earlier, later in zip(waits, waits[1:]))
-
-
-def test_same_position_differs_by_service():
-    """A slower service means a longer wait from the same place in line."""
-    assert estimate_wait(3, service(25)) > estimate_wait(3, service(5))
 
 
 def test_returns_a_whole_number_of_minutes():
-    result = estimate_wait(3, service(15))
+    result = estimate_wait(3, 15)
     assert isinstance(result, int)
     assert not isinstance(result, bool)
 
 
-def test_quote_for_someone_about_to_join(session):
-    """The wait quoted before joining counts the line plus the joiner's own turn."""
-    advising = session.get(Service, "svc-advising")  # 15 min per person
-    waiting = len(queue_engine.line(session, "svc-advising"))
+# --- pace: falling back to expected_duration
 
-    assert estimate_wait(waiting + 1, advising) == (waiting + 1) * 15
+
+def test_no_history_uses_the_set_duration(session):
+    advising = session.get(Service, "svc-advising")  # 15 min per person
+    assert pace(session, advising, NOW) == Pace(15, "expected", 0)
 
 
 @pytest.mark.parametrize(
@@ -80,15 +90,115 @@ def test_quote_for_someone_about_to_join(session):
         ("svc-pharmacy", 5, 25),  # 5
     ],
 )
-def test_matches_seeded_services(session, service_id, position, expected):
-    """The seeded durations are the ones the frontend mocks use, so these are the
-    numbers that have to appear on screen."""
-    assert estimate_wait(position, session.get(Service, service_id)) == expected
+def test_seeded_services_start_on_their_set_duration(session, service_id, position, expected):
+    assert wait_for(session, session.get(Service, service_id), position) == expected
+
+
+def test_too_few_gaps_uses_the_set_duration(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES))  # one gap short
+    assert pace(session, session.get(Service, "svc-advising"), NOW) == Pace(15, "expected", 0)
+
+
+# --- pace: learning from history
+
+
+def test_steady_history_sets_the_pace(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1))
+    assert pace(session, session.get(Service, "svc-advising"), NOW) == Pace(11, "history", MIN_SAMPLES)
+
+
+def test_one_slow_visit_does_not_move_the_median(session):
+    called_at(session, "svc-advising", 0, 10, 20, 30, 40, 85)  # gaps 10, 10, 10, 10, 45
+    assert pace(session, session.get(Service, "svc-advising"), NOW).minutes_per_person == 10
+
+
+def test_idle_gaps_are_ignored(session):
+    """A gap longer than MAX_GAP_MINUTES means the desk was idle, not a slow visit."""
+    morning = every(10, 3, start=300)
+    afternoon = every(10, 4)  # 300 - 30 = 270 minutes idle between the two
+    called_at(session, "svc-advising", *morning, *afternoon)
+    assert 300 - 30 > MAX_GAP_MINUTES
+    assert pace(session, session.get(Service, "svc-advising"), NOW) == Pace(10, "history", 5)
+
+
+def test_double_clicks_are_ignored(session):
+    """Calls seconds apart are skips or mistakes, not visits that took no time."""
+    called_at(session, "svc-advising", *every(12, MIN_SAMPLES + 1), 0.1, 0.2)
+    assert pace(session, session.get(Service, "svc-advising"), NOW) == Pace(12, "history", MIN_SAMPLES)
+
+
+def test_visits_older_than_two_weeks_are_ignored(session):
+    two_weeks = 14 * 24 * 60
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1, start=two_weeks + 60))
+    assert pace(session, session.get(Service, "svc-advising"), NOW).basis == "expected"
+
+
+def test_visits_after_now_are_ignored(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1, start=-200))
+    assert pace(session, session.get(Service, "svc-advising"), NOW).basis == "expected"
+
+
+def test_people_who_left_are_ignored(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1), outcome="left")
+    assert pace(session, session.get(Service, "svc-advising"), NOW).basis == "expected"
+
+
+def test_other_services_history_does_not_count(session):
+    called_at(session, "svc-finaid", *every(11, MIN_SAMPLES + 1))
+    assert pace(session, session.get(Service, "svc-advising"), NOW).basis == "expected"
+    assert pace(session, session.get(Service, "svc-finaid"), NOW).minutes_per_person == 11
+
+
+def test_pace_is_rounded_to_whole_minutes(session):
+    called_at(session, "svc-advising", 0, 7.4, 14.8, 22.2, 29.6, 37.0)  # gaps of 7.4
+    result = pace(session, session.get(Service, "svc-advising"), NOW)
+    assert result.minutes_per_person == 7
+    assert isinstance(result.minutes_per_person, int)
+
+
+def test_a_naive_now_is_read_as_utc(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1))
+    naive = NOW.replace(tzinfo=None)
+    assert pace(session, session.get(Service, "svc-advising"), naive) == Pace(11, "history", MIN_SAMPLES)
+
+
+def test_defaults_to_the_current_time(session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1), now=datetime.now(timezone.utc))
+    assert pace(session, session.get(Service, "svc-advising")).basis == "history"
+
+
+# --- What the API shows
+
+
+def test_service_list_shows_the_learned_pace(user_client, session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1), now=datetime.now(timezone.utc))
+
+    services = {s["id"]: s for s in user_client.get(NORTHGATE_SERVICES).json()}
+
+    advising, registrar = services["svc-advising"], services["svc-registrar"]
+    assert (advising["minutesPerPerson"], advising["paceBasis"], advising["paceSampleSize"]) == (11, "history", 5)
+    assert advising["expectedDuration"] == 15  # the admin's number is kept
+    assert advising["estimatedWait"] == 6 * 11  # a new joiner would be 6th
+    assert (registrar["minutesPerPerson"], registrar["paceBasis"], registrar["paceSampleSize"]) == (8, "expected", 0)
+
+
+def test_admin_queue_waits_use_the_learned_pace(admin_client, session):
+    called_at(session, "svc-advising", *every(11, MIN_SAMPLES + 1), now=datetime.now(timezone.utc))
+
+    queue = admin_client.get("/api/admin/services/svc-advising/queue").json()
+
+    assert [e["estimatedWait"] for e in queue["entries"]] == [11, 22, 33, 44, 55]
+
+
+def test_quote_for_someone_about_to_join(session):
+    """The wait quoted before joining counts the line plus the joiner's own turn."""
+    advising = session.get(Service, "svc-advising")
+    waiting = len(queue_engine.line(session, "svc-advising"))
+    assert wait_for(session, advising, waiting + 1) == (waiting + 1) * 15
 
 
 def test_closed_service_still_estimates(session):
-    """Whether a queue is open is a separate question from how long it would take;
-    the callers decide whether to show the number."""
+    """Whether a queue is open is a separate question from how long it would take."""
     career = session.get(Service, "svc-career")  # closed, 25 min
     assert queue_engine.is_open(session, career) is False
-    assert estimate_wait(2, career) == 50
+    assert wait_time.wait_for(session, career, 2) == 50

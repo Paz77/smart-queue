@@ -12,7 +12,7 @@ import { StatusDot } from '../../components/StatusDot'
 import { useNotifications } from '../../context/notifications'
 import { useQueue } from '../../context/queue'
 import { useServices } from '../../context/services'
-import { capitalize, formatRelative, formatTime, formatWait, minutesBetween, ordinal } from '../../utils/format'
+import { capitalize, formatRelative, formatTime, formatWait, minutesBetween, minutesPerPerson, ordinal, paceLabel } from '../../utils/format'
 import { STATUS_META, STATUS_STEPS } from '../../utils/status'
 
 const STEP_COPY = {
@@ -128,7 +128,7 @@ export default function QueueStatus() {
                 <Metric
                   label="Estimated wait"
                   value={formatWait(myEntry.estimatedWait)}
-                  hint={`About ${service.expectedDuration} min per person`}
+                  hint={paceLabel(service)}
                 />
                 <Metric
                   label="Ahead of you"
@@ -303,7 +303,7 @@ function StatusStepper({ status }) {
 
 function ServiceDetails({ service, lineLength }) {
   const rows = [
-    ['Time per person', `${service.expectedDuration} min`],
+    ['Time per person', `${minutesPerPerson(service)} min`],
     ['Priority', capitalize(service.priority)],
     [
       'Queue',
