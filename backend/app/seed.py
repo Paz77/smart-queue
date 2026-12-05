@@ -1,4 +1,5 @@
-"""Sample data, ported 1:1 from frontend/src/mocks with the same ids.
+"""Sample data, ported 1:1 from frontend/src/mocks with the same ids, plus about two
+weeks of recent demo visits (see DEMO_PACE) for the reports and the wait estimate.
 
 Sample logins (every visitor uses password123, both admins use admin123):
     jordan@queuesmart.dev        visitor (the account the mocks are written around)
@@ -123,6 +124,62 @@ VISITS = [
     ("v-15", "u-1", "svc-consult", "2026-08-05T14:30:00", None, "no_show"),
 ]
 
+# --- Demo history: recent visits for the reports and the wait estimate
+
+# Real minutes per person in the demo history. Each is faster than the service's expected_duration,
+# so a wait estimate learned from history visibly differs from the set one. Closed services get none.
+DEMO_PACE = {
+    "svc-advising": 11,  # expects 15
+    "svc-finaid": 16,  # expects 20
+    "svc-it": 7,  # expects 10
+    "svc-registrar": 6,  # expects 8
+    "svc-consult": 12,  # expects 15
+    "svc-lab": 8,  # expects 10
+    "svc-vaccines": 6,  # expects 8
+    "svc-pharmacy": 4,  # expects 5
+}
+DEMO_DAYS = 13  # 1 to 13 days ago, so the history sits inside a 14-day window at any time of day
+DEMO_SLOTS = 6  # people per service per day
+DEMO_VISITORS = ["u-2", "u-3", "u-4", "u-5", "u-6", "u-7", "u-8", "u-9"]  # Jordan (u-1) keeps only the visits above
+# Repeats along the slots: most people are served, and some leave, are removed or don't show.
+DEMO_OUTCOMES = ("served", "served", "served", "left", "served", "served", "removed", "served", "served", "no_show")
+
+
+def _demo_visits() -> list[dict]:
+    """Recent visits to every open service, as rows for the visit table. A function because the
+    times are relative to now.
+
+    Each service runs one morning session a day. The people served there are exactly DEMO_PACE
+    minutes apart, so the service's real pace can be read back from the gaps. No random numbers:
+    every run makes the same rows, so tests can rely on them.
+
+    Plain dicts, not Visit objects: building ~600 table objects took longer than the rest of the seed.
+    """
+    today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    visits = []
+    for service_index, (service_id, pace) in enumerate(DEMO_PACE.items()):
+        for days_ago in range(1, DEMO_DAYS + 1):
+            # Sessions start between 9 am and noon local time, depending on the service.
+            start = today - timedelta(days=days_ago) + timedelta(hours=9 + service_index % 4)
+            served_so_far = 0
+            for slot in range(DEMO_SLOTS):
+                outcome = DEMO_OUTCOMES[(days_ago * DEMO_SLOTS + slot + service_index) % len(DEMO_OUTCOMES)]
+                called_at = start + timedelta(minutes=served_so_far * pace)
+                joined_at = called_at - timedelta(minutes=pace * (slot % 3 + 1))  # waited 1 to 3 people's worth
+                visits.append(
+                    {
+                        "id": f"v-demo-{service_id.removeprefix('svc-')}-{days_ago}-{slot + 1}",
+                        "user_id": DEMO_VISITORS[(days_ago + slot + service_index) % len(DEMO_VISITORS)],
+                        "service_id": service_id,
+                        "joined_at": joined_at.astimezone(timezone.utc),
+                        "served_at": called_at.astimezone(timezone.utc) if outcome == "served" else None,
+                        "outcome": outcome,
+                    }
+                )
+                if outcome == "served":
+                    served_so_far += 1
+    return visits
+
 
 def _notifications() -> list[Notification]:
     # A function because most of these times are relative to now.
@@ -185,5 +242,7 @@ def seed(session: Session) -> None:
         Visit(id=id, user_id=user, service_id=service, joined_at=local(joined), served_at=local(served) if served else None, outcome=outcome)
         for id, user, service, joined, served, outcome in VISITS
     )
+    # One batched INSERT straight to the table, skipping the ORM: every test seeds, so this has to be fast.
+    session.connection().execute(Visit.__table__.insert(), _demo_visits())
     session.add_all(_notifications())
     session.commit()
