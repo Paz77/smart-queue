@@ -3,6 +3,7 @@ import { Layout } from './components/Layout'
 import { RedirectIfSignedIn, RequireAuth } from './components/RequireAuth'
 import AdminDashboard from './pages/admin/AdminDashboard'
 import QueueManagement from './pages/admin/QueueManagement'
+import Reports from './pages/admin/Reports'
 import ServiceManagement from './pages/admin/ServiceManagement'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="dashboard" element={<AdminDashboard />} />
         <Route path="services" element={<ServiceManagement />} />
         <Route path="queues/:serviceId?" element={<QueueManagement />} />
+        <Route path="reports" element={<Reports />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/app/dashboard" replace />} />
