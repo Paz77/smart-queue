@@ -14,7 +14,7 @@ import { useAdminQueue } from '../../api/useAdminQueue'
 import { useNotifications } from '../../context/notifications'
 import { useOrganization } from '../../context/organization'
 import { useServices } from '../../context/services'
-import { formatRelative, formatTime, formatWait } from '../../utils/format'
+import { formatRelative, formatTime, formatWait, minutesPerPerson, paceSource } from '../../utils/format'
 import { STATUS_META } from '../../utils/status'
 
 // Columns of the wide queue table: place, name, joined, status, estimated wait, actions.
@@ -113,7 +113,7 @@ function ServicePicker() {
                   </span>
                   <span className="text-xs text-ink-muted">waiting</span>
                 </span>
-                <span className="block text-xs text-ink-subtle">About {service.expectedDuration} min each</span>
+                <span className="block text-xs text-ink-subtle">About {minutesPerPerson(service)} min each</span>
               </Link>
             </li>
           )
@@ -211,7 +211,7 @@ function ServiceQueue({ service }) {
               <StatusBadge status={service.isOpen ? 'open' : 'closed'} live={service.isOpen} />
             </div>
             <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
-              {line.length ? countPeople(line.length) : `No ${plural}`} waiting · about {service.expectedDuration} min each
+              {line.length ? countPeople(line.length) : `No ${plural}`} waiting · about {minutesPerPerson(service)} min each
             </p>
           </div>
           <Button onClick={handleServeNext} disabled={busy || line.length === 0} className="w-full sm:w-auto">
@@ -265,7 +265,7 @@ function ServiceQueue({ service }) {
             </div>
 
             <p className="border-t border-line bg-sunken/80 px-4 py-3 text-xs text-ink-muted sm:px-5">
-              Est. wait is place in line × {service.expectedDuration} min. The first two in line are marked almost ready.
+              Est. wait is place in line × {minutesPerPerson(service)} min, {paceSource(service) || 'the set duration'}. The first two in line are marked almost ready.
             </p>
           </>
         )}

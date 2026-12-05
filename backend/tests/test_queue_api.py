@@ -38,7 +38,7 @@ def serve_front(session):
 @pytest.fixture
 def fake_wait(monkeypatch):
     """A made-up wait, so a wrong position can't hide behind a 0-minute estimate."""
-    monkeypatch.setattr(wait_time, "estimate_wait", lambda position, service: position * 100)
+    monkeypatch.setattr(wait_time, "estimate_wait", lambda position, minutes_per_person: position * 100)
 
 
 # --- login and lookups
@@ -130,7 +130,7 @@ def test_join_defaults_to_normal(login_as, session, fake_wait, request_body):
     assert set(entry) == ENTRY_KEYS
     assert entry["serviceId"] == "svc-advising"
     assert (entry["priority"], entry["position"], entry["status"]) == ("normal", 6, "waiting")
-    assert entry["estimatedWait"] == wait_time.estimate_wait(6, session.get(Service, "svc-advising"))
+    assert entry["estimatedWait"] == wait_time.wait_for(session, session.get(Service, "svc-advising"), 6)
     assert entry["servedAt"] is None
     assert datetime.fromisoformat(entry["joinedAt"]).utcoffset() == timedelta(0)
     assert session.get(QueueEntry, entry["id"]).user_id == "u-6"
@@ -191,9 +191,9 @@ def test_line_shows_spots_but_no_names(user_client, session, fake_wait):
             {"id": "q-5", "position": 5, "status": "waiting", "isMe": False},
         ],
         "joinPosition": 6,
-        "joinWait": wait_time.estimate_wait(6, advising),
+        "joinWait": wait_time.wait_for(session, advising, 6),
         "priorityJoinPosition": 1,
-        "priorityJoinWait": wait_time.estimate_wait(1, advising),
+        "priorityJoinWait": wait_time.wait_for(session, advising, 1),
     }
 
 
@@ -231,7 +231,7 @@ def test_my_entry_is_the_one_in_that_organization(
         position,
         "waiting",
     )
-    assert entry["estimatedWait"] == wait_time.estimate_wait(position, session.get(Service, service_id))
+    assert entry["estimatedWait"] == wait_time.wait_for(session, session.get(Service, service_id), position)
 
 
 def test_my_entry_shows_a_served_entry(login_as, session, fake_wait):
@@ -242,7 +242,7 @@ def test_my_entry_shows_a_served_entry(login_as, session, fake_wait):
     entry = response.json()
     assert (entry["id"], entry["status"], entry["position"]) == ("q-1", "served", 0)
     assert datetime.fromisoformat(entry["servedAt"]).utcoffset() == timedelta(0)
-    assert entry["estimatedWait"] == wait_time.estimate_wait(0, session.get(Service, "svc-advising"))
+    assert entry["estimatedWait"] == wait_time.wait_for(session, session.get(Service, "svc-advising"), 0)
     assert priya.get(ADVISING).json()["length"] == 4  # served people aren't in the line
 
 
@@ -334,7 +334,7 @@ def test_join_sends_a_joined_notification(login_as, session):
     response = aisha.post(ADVISING)
     assert response.status_code == 201, response.text
     session.rollback()
-    wait = queue_engine.format_wait(wait_time.estimate_wait(6, session.get(Service, "svc-advising")))
+    wait = queue_engine.format_wait(wait_time.wait_for(session, session.get(Service, "svc-advising"), 6))
     message = f"You are 6th in line. Estimated wait is {wait}."
     notes = aisha.get("/api/me/notifications", params=NORTHGATE).json()
     assert [(n["type"], n["title"], n["message"], n["read"]) for n in notes] == [
