@@ -1,3 +1,5 @@
+import csv
+import io
 import math
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
@@ -7,7 +9,10 @@ from sqlmodel import Session, col, select
 from app.errors import ApiError
 from app.logic import queue_engine, services
 from app.models import Service, User, Visit
-from app.models.report import Report, ReportSummary, ServiceReportRow, UserReportRow
+from app.models.report import Report, ReportSummary, ServiceReportRow, UserReportRow, VisitReportRow
+
+CSV_REPORTS = ("users", "services", "visits")
+OUTCOME_LABELS = {"served": "Served", "left": "Left", "removed": "Removed", "no_show": "No show"}
 
 
 def find_visits(
@@ -131,6 +136,78 @@ def user_rows(session: Session, visits: list[Visit]) -> list[UserReportRow]:
             )
         )
     return sorted(rows, key=lambda row: row.name)
+
+
+def visit_rows(session: Session, visits: list[Visit]) -> list[VisitReportRow]:
+    rows = []
+    for visit in visits:
+        user = session.get(User, visit.user_id)
+        rows.append(
+            VisitReportRow(
+                visit_id=visit.id,
+                user_name=user.profile.full_name,
+                email=user.email,
+                service_name=session.get(Service, visit.service_id).name,
+                outcome=visit.outcome,
+                joined_at=visit.joined_at,
+                served_at=visit.served_at,
+                wait=wait_minutes(visit),
+            )
+        )
+    return rows
+
+
+def report_csv(
+    session: Session,
+    organization_id: str,
+    name: str,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    service_id: str | None = None,
+) -> str:
+    """One of CSV_REPORTS as spreadsheet-ready text, with the same filters as build_report."""
+    if name not in CSV_REPORTS:
+        raise ApiError(404, "not_found", "Report not found.")
+    visits = find_visits(session, organization_id, date_from, date_to, service_id)
+
+    if name == "users":
+        header = ["Name", "Email", "Visits", "Served", "Last visit (UTC)"]
+        rows = [[r.name, r.email, r.visits, r.served, _utc(r.last_visit)] for r in user_rows(session, visits)]
+    elif name == "services":
+        header = ["Service", "Open", "Waiting now", "Visits", "Served", "Average wait (min)"]
+        rows = [
+            [r.name, "Yes" if r.is_open else "No", r.waiting_now, r.visits, r.served, r.average_wait]
+            for r in service_rows(session, organization_id, visits, service_id)
+        ]
+    else:
+        header = ["Joined (UTC)", "Served (UTC)", "Visitor", "Email", "Service", "Outcome", "Wait (min)"]
+        rows = [
+            [_utc(r.joined_at), _utc(r.served_at), r.user_name, r.email, r.service_name, OUTCOME_LABELS[r.outcome], r.wait]
+            for r in visit_rows(session, visits)
+        ]
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(header)
+    writer.writerows([_cell(value) for value in row] for row in rows)
+    # The byte order mark tells Excel the file is UTF-8, so names like "José" aren't garbled.
+    return "\ufeff" + buffer.getvalue()
+
+
+def _utc(moment: datetime | None) -> str:
+    if moment is None:
+        return ""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def _cell(value) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    # Spreadsheets run a cell starting with one of these as a formula; the quote keeps it plain text.
+    if isinstance(value, str) and text.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
 
 
 def _wait(visit: Visit) -> timedelta | None:

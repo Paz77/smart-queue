@@ -4,13 +4,23 @@ Every test passes a range inside Aug-Sep 2026, where the only seeded visits are
 Jordan's (v-1 to v-15). Newer sample visits fall outside it and can't shift the counts.
 """
 
+import csv
 from datetime import date, datetime, timezone
 
 import pytest
 
 from app.errors import ApiError
-from app.logic.reports import build_report, find_visits, service_rows, summarize, user_rows, wait_minutes
-from app.models import Visit
+from app.logic.reports import (
+    build_report,
+    find_visits,
+    report_csv,
+    service_rows,
+    summarize,
+    user_rows,
+    visit_rows,
+    wait_minutes,
+)
+from app.models import User, Visit
 from app.seed import local
 
 AUG_1 = date(2026, 8, 1)
@@ -20,6 +30,15 @@ SEP_30 = date(2026, 9, 30)
 
 def ids(visits) -> list[str]:
     return [visit.id for visit in visits]
+
+
+def csv_rows(text: str) -> list[list[str]]:
+    return list(csv.reader(text.removeprefix("\ufeff").splitlines()))
+
+
+def utc_minute(timestamp: str) -> str:
+    """A seed timestamp as the CSV writes it."""
+    return local(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
 # --- find_visits ------------------------------------------------------------
@@ -224,3 +243,92 @@ def test_report_for_an_empty_range(session):
     assert report.summary.visits == 0
     assert len(report.services) == 5
     assert report.users == []
+
+
+# --- visit_rows -------------------------------------------------------------
+
+
+def test_one_row_per_visit_with_names_filled_in(session):
+    rows = visit_rows(session, find_visits(session, "org-northgate", AUG_1, SEP_30))
+
+    assert [row.visit_id for row in rows] == [f"v-{n}" for n in range(1, 11)]
+    first = rows[0]
+    assert (first.user_name, first.email, first.service_name, first.outcome, first.wait) == (
+        "Jordan Lee",
+        "jordan@queuesmart.dev",
+        "Registrar",
+        "served",
+        16,
+    )
+
+
+def test_visit_row_has_no_wait_unless_served(session):
+    row = visit_rows(session, [session.get(Visit, "v-3")])[0]  # left
+    assert (row.served_at, row.wait) == (None, None)
+
+
+# --- report_csv -------------------------------------------------------------
+
+
+def test_users_csv(session):
+    rows = csv_rows(report_csv(session, "org-northgate", "users", AUG_1, SEP_30))
+
+    assert rows == [
+        ["Name", "Email", "Visits", "Served", "Last visit (UTC)"],
+        ["Jordan Lee", "jordan@queuesmart.dev", "10", "7", utc_minute("2026-09-23T14:05:00")],
+    ]
+
+
+def test_services_csv(session):
+    rows = csv_rows(report_csv(session, "org-northgate", "services", AUG_1, SEP_30))
+
+    assert rows[0] == ["Service", "Open", "Waiting now", "Visits", "Served", "Average wait (min)"]
+    assert rows[1] == ["Academic Advising", "Yes", "5", "2", "2", "41"]
+    assert rows[2] == ["Career Services", "No", "2", "2", "1", "47"]
+    assert len(rows) == 6
+
+
+def test_visits_csv(session):
+    rows = csv_rows(report_csv(session, "org-northgate", "visits", AUG_1, SEP_30))
+
+    assert rows[0] == ["Joined (UTC)", "Served (UTC)", "Visitor", "Email", "Service", "Outcome", "Wait (min)"]
+    assert rows[1] == [
+        utc_minute("2026-09-23T14:05:00"),
+        utc_minute("2026-09-23T14:21:00"),
+        "Jordan Lee",
+        "jordan@queuesmart.dev",
+        "Registrar",
+        "Served",
+        "16",
+    ]
+    assert rows[3][1:] == ["", "Jordan Lee", "jordan@queuesmart.dev", "Financial Aid", "Left", ""]  # v-3
+    assert len(rows) == 11
+
+
+def test_outcomes_are_written_for_people(session):
+    rows = csv_rows(report_csv(session, "org-northgate", "visits", AUG_1, SEP_30))
+    assert {row[5] for row in rows[1:]} == {"Served", "Left", "No show"}
+
+
+def test_csv_follows_the_filters(session):
+    rows = csv_rows(report_csv(session, "org-northgate", "visits", SEP_1, SEP_30, "svc-advising"))
+    assert len(rows) == 2  # header and v-4
+
+
+def test_csv_starts_with_a_byte_order_mark_for_excel(session):
+    assert report_csv(session, "org-northgate", "users", AUG_1, SEP_30).startswith("\ufeff")
+
+
+@pytest.mark.parametrize("name", ["=HYPERLINK(\"x\")", "+1", "-1", "@SUM(1)"])
+def test_cells_that_look_like_formulas_are_written_as_text(session, name):
+    session.get(User, "u-1").profile.full_name = name
+    session.commit()
+
+    rows = csv_rows(report_csv(session, "org-northgate", "users", AUG_1, SEP_30))
+    assert rows[1][0] == "'" + name
+
+
+def test_an_unknown_report_is_not_found(session):
+    with pytest.raises(ApiError) as caught:
+        report_csv(session, "org-northgate", "secrets", AUG_1, SEP_30)
+    assert caught.value.status == 404
