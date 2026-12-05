@@ -1,10 +1,13 @@
+import math
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 
 from sqlmodel import Session, col, select
 
 from app.errors import ApiError
-from app.logic import services
-from app.models import Service, Visit
+from app.logic import queue_engine, services
+from app.models import Service, User, Visit
+from app.models.report import Report, ReportSummary, ServiceReportRow, UserReportRow
 
 
 def find_visits(
@@ -40,3 +43,110 @@ def find_visits(
     if date_to is not None:
         statement = statement.where(Visit.joined_at < datetime.combine(date_to + timedelta(days=1), time.min, timezone.utc))
     return list(session.exec(statement).all())
+
+
+def build_report(
+    session: Session,
+    organization_id: str,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    service_id: str | None = None,
+) -> Report:
+    visits = find_visits(session, organization_id, date_from, date_to, service_id)
+    return Report(
+        summary=summarize(visits),
+        services=service_rows(session, organization_id, visits, service_id),
+        users=user_rows(session, visits),
+    )
+
+
+def wait_minutes(visit: Visit) -> int | None:
+    """Whole minutes from joining to being served, or None if they weren't served."""
+    wait = _wait(visit)
+    return None if wait is None else _round_minutes(wait)
+
+
+def summarize(visits: list[Visit]) -> ReportSummary:
+    outcomes = [visit.outcome for visit in visits]
+    return ReportSummary(
+        visits=len(visits),
+        served=outcomes.count("served"),
+        left=outcomes.count("left"),
+        removed=outcomes.count("removed"),
+        no_show=outcomes.count("no_show"),
+        average_wait=_average_wait(visits),
+    )
+
+
+def service_rows(
+    session: Session, organization_id: str, visits: list[Visit], service_id: str | None = None
+) -> list[ServiceReportRow]:
+    """One row per service, sorted by name; services with no visits get zeros rather than vanishing.
+
+    isOpen and waitingNow describe the line right now, whatever the dates.
+    """
+    if service_id is not None:
+        chosen = [services.get_service(session, service_id)]
+    else:
+        chosen = services.list_services(session, organization_id)
+
+    by_service = defaultdict(list)
+    for visit in visits:
+        by_service[visit.service_id].append(visit)
+
+    rows = []
+    for service in chosen:
+        own = by_service[service.id]
+        rows.append(
+            ServiceReportRow(
+                service_id=service.id,
+                name=service.name,
+                is_open=queue_engine.is_open(session, service),
+                waiting_now=len(queue_engine.line(session, service.id)),
+                visits=len(own),
+                served=sum(visit.outcome == "served" for visit in own),
+                average_wait=_average_wait(own),
+            )
+        )
+    return rows
+
+
+def user_rows(session: Session, visits: list[Visit]) -> list[UserReportRow]:
+    """One row per visitor with a visit in the list, sorted by name."""
+    by_user = defaultdict(list)
+    for visit in visits:
+        by_user[visit.user_id].append(visit)
+
+    rows = []
+    for user_id, own in by_user.items():
+        user = session.get(User, user_id)
+        rows.append(
+            UserReportRow(
+                user_id=user.id,
+                name=user.profile.full_name,
+                email=user.email,
+                visits=len(own),
+                served=sum(visit.outcome == "served" for visit in own),
+                last_visit=max(visit.joined_at for visit in own),
+            )
+        )
+    return sorted(rows, key=lambda row: row.name)
+
+
+def _wait(visit: Visit) -> timedelta | None:
+    if visit.outcome != "served" or visit.served_at is None:
+        return None
+    return visit.served_at - visit.joined_at
+
+
+def _average_wait(visits: list[Visit]) -> int:
+    """Average over served visits only, 0 when there are none."""
+    waits = [wait for wait in map(_wait, visits) if wait is not None]
+    if not waits:
+        return 0
+    return _round_minutes(sum(waits, timedelta()) / len(waits))
+
+
+def _round_minutes(span: timedelta) -> int:
+    # Halves round up (13.5 -> 14). Python's round() sends some halves down, which reads as a bug in a report.
+    return math.floor(span.total_seconds() / 60 + 0.5)

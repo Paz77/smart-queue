@@ -1,15 +1,17 @@
-"""Reports for admins: which visits a report covers.
+"""Reports for admins: which visits a report covers and the totals built from them.
 
 Every test passes a range inside Aug-Sep 2026, where the only seeded visits are
 Jordan's (v-1 to v-15). Newer sample visits fall outside it and can't shift the counts.
 """
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
 from app.errors import ApiError
-from app.logic.reports import find_visits
+from app.logic.reports import build_report, find_visits, service_rows, summarize, user_rows, wait_minutes
+from app.models import Visit
+from app.seed import local
 
 AUG_1 = date(2026, 8, 1)
 SEP_1 = date(2026, 9, 1)
@@ -100,3 +102,125 @@ def test_from_after_to_is_rejected(session):
     assert caught.value.status == 422
     assert caught.value.code == "validation_error"
     assert "from" in caught.value.fields
+
+
+# --- wait_minutes -----------------------------------------------------------
+
+
+def test_wait_is_the_minutes_from_joining_to_being_served(session):
+    assert wait_minutes(session.get(Visit, "v-4")) == 44  # 13:30 to 14:14
+
+
+@pytest.mark.parametrize("visit_id", ["v-3", "v-5"])  # left, no_show
+def test_no_wait_unless_served(session, visit_id):
+    assert wait_minutes(session.get(Visit, visit_id)) is None
+
+
+# --- summarize --------------------------------------------------------------
+
+
+def test_summary_counts_each_outcome_and_averages_the_wait(session):
+    summary = summarize(find_visits(session, "org-northgate", AUG_1, SEP_30))
+
+    assert (summary.visits, summary.served, summary.left, summary.removed, summary.no_show) == (10, 7, 2, 0, 1)
+    assert summary.average_wait == 29  # 205 minutes over 7 served visits
+
+
+def test_summary_for_the_other_organization(session):
+    summary = summarize(find_visits(session, "org-riverside", AUG_1, SEP_30))
+
+    assert (summary.visits, summary.served, summary.left, summary.removed, summary.no_show) == (5, 3, 1, 0, 1)
+    assert summary.average_wait == 20  # 61 minutes over 3
+
+
+def test_summary_counts_removed_visits(session):
+    session.add(Visit(user_id="u-2", service_id="svc-it", joined_at=datetime(2026, 9, 10, 15, tzinfo=timezone.utc), outcome="removed"))
+    session.commit()
+
+    summary = summarize(find_visits(session, "org-northgate", AUG_1, SEP_30))
+    assert (summary.visits, summary.removed, summary.served) == (11, 1, 7)
+
+
+def test_empty_summary_is_all_zeros(session):
+    summary = summarize([])
+    assert (summary.visits, summary.served, summary.left, summary.removed, summary.no_show, summary.average_wait) == (0, 0, 0, 0, 0, 0)
+
+
+# --- service_rows -----------------------------------------------------------
+
+
+def test_one_row_per_service_sorted_by_name(session):
+    rows = service_rows(session, "org-northgate", find_visits(session, "org-northgate", AUG_1, SEP_30))
+
+    assert [(r.name, r.visits, r.served, r.average_wait, r.waiting_now, r.is_open) for r in rows] == [
+        ("Academic Advising", 2, 2, 41, 5, True),
+        ("Career Services", 2, 1, 47, 2, False),
+        ("Financial Aid", 2, 1, 37, 2, True),
+        ("IT Help Desk", 2, 1, 12, 1, True),
+        ("Registrar", 2, 2, 14, 0, True),  # 13.5 rounds up
+    ]
+
+
+def test_picking_a_service_gives_only_its_row(session):
+    visits = find_visits(session, "org-northgate", AUG_1, SEP_30, "svc-advising")
+    rows = service_rows(session, "org-northgate", visits, "svc-advising")
+
+    assert [(r.service_id, r.visits) for r in rows] == [("svc-advising", 2)]
+
+
+def test_services_with_no_visits_still_get_a_row(session):
+    rows = service_rows(session, "org-northgate", [])
+
+    assert len(rows) == 5
+    assert all(r.visits == 0 and r.served == 0 and r.average_wait == 0 for r in rows)
+
+
+# --- user_rows --------------------------------------------------------------
+
+
+def test_one_row_per_visitor(session):
+    rows = user_rows(session, find_visits(session, "org-northgate", AUG_1, SEP_30))
+
+    assert len(rows) == 1
+    jordan = rows[0]
+    assert (jordan.user_id, jordan.name, jordan.email) == ("u-1", "Jordan Lee", "jordan@queuesmart.dev")
+    assert (jordan.visits, jordan.served) == (10, 7)
+    assert jordan.last_visit == local("2026-09-23T14:05:00")
+
+
+def test_visitors_are_sorted_by_name(session):
+    session.add(Visit(user_id="u-2", service_id="svc-it", joined_at=datetime(2026, 9, 10, 15, tzinfo=timezone.utc), outcome="removed"))
+    session.commit()
+
+    rows = user_rows(session, find_visits(session, "org-northgate", AUG_1, SEP_30))
+    assert [(r.name, r.visits, r.served) for r in rows] == [("Jordan Lee", 10, 7), ("Priya Shah", 1, 0)]
+
+
+def test_no_visits_means_no_visitors(session):
+    assert user_rows(session, []) == []
+
+
+# --- build_report -----------------------------------------------------------
+
+
+def test_report_has_all_three_parts(session):
+    report = build_report(session, "org-northgate", AUG_1, SEP_30)
+
+    assert report.summary.visits == 10
+    assert len(report.services) == 5
+    assert [r.name for r in report.users] == ["Jordan Lee"]
+
+
+def test_report_for_one_service(session):
+    report = build_report(session, "org-northgate", SEP_1, SEP_30, "svc-advising")
+
+    assert (report.summary.visits, report.summary.average_wait) == (1, 44)
+    assert [r.service_id for r in report.services] == ["svc-advising"]
+
+
+def test_report_for_an_empty_range(session):
+    report = build_report(session, "org-northgate", date(2026, 7, 1), date(2026, 7, 31))
+
+    assert report.summary.visits == 0
+    assert len(report.services) == 5
+    assert report.users == []
