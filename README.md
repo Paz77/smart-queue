@@ -41,7 +41,7 @@ python -m app.main
 
 - Interactive API docs: http://localhost:8000/docs
 - The server restarts automatically when you save a file.
-- Data lives in memory: it's seeded from `app/seed.py` on startup and resets every time the server restarts.
+- Data is saved in `backend/queuesmart.db`, a SQLite file, so it survives restarts. The first start creates the file and loads the sample data from `app/seed.py`, including two weeks of demo visits.
 
 ### Sample accounts
 
@@ -55,7 +55,7 @@ All other visitors in `app/seed.py` also use `password123`.
 
 ### After pulling a change to the tables
 
-If a pull changes the table classes in `app/models/` (for example, adding the `queue` table), delete `backend/queuesmart.db` and restart the server. On startup the server only creates tables that are missing; it never changes ones that already exist, so an old file makes most requests fail with a 500 error. The `/dev/reset` endpoint can't fix this either. Deleting the file loses nothing important: the sample data is loaded again on startup.
+If a pull changes the table classes in `app/models/` (for example, adding the `queue` table) or the sample data in `app/seed.py`, delete `backend/queuesmart.db` and restart the server. On startup the server only creates tables that are missing; it never changes ones that already exist, so an old file makes most requests fail with a 500 error. Sample data is only loaded into an empty database, so new sample data doesn't show up in an old file. The `/dev/reset` endpoint reloads the sample data but can't fix changed tables, so deleting the file is the one fix for both. Deleting the file loses nothing important: the sample data is loaded again on startup.
 
 ```sh
 rm backend/queuesmart.db
@@ -81,7 +81,7 @@ Optional. Set as an environment variable before starting the server.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | `sqlite://` | In-memory database. A file like `sqlite:///queuesmart.db` keeps data between restarts |
+| `DATABASE_URL` | `backend/queuesmart.db` | A SQLite file that keeps data between restarts. Set `sqlite://` for an in-memory database that resets every restart |
 | `QUEUESMART_ENV` | `dev` | `dev` turns on the `/dev` endpoints used by the Dev Tools panel. Any other value, like `prod`, turns them off |
 
 ## Backend code (SQLModel primer)
