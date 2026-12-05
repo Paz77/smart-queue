@@ -106,7 +106,8 @@ def test_history_is_newest_first(session):
 
 
 def test_history_is_empty_for_someone_with_no_visits(session):
-    assert list_for_user(session, "u-5", "org-northgate") == []
+    # Every seeded visitor has demo history. Admins never join a line, so Alex has none.
+    assert list_for_user(session, "a-1", "org-northgate") == []
 
 
 def test_a_new_visit_shows_up_in_history(session):

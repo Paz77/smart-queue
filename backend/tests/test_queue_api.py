@@ -323,8 +323,8 @@ def test_dismissing_keeps_the_served_visit(login_as, session):
     assert response.status_code == 204, response.text
     session.rollback()
     history = priya.get("/api/me/history", params=NORTHGATE).json()
-    # Priya has no seeded visits, so this one is the only one
-    assert [(v["serviceId"], v["outcome"]) for v in history] == [("svc-advising", "served")]
+    # Newest first, so the visit just recorded is at the top, above Priya's demo history
+    assert (history[0]["serviceId"], history[0]["outcome"]) == ("svc-advising", "served")
     assert session.get(Service, "svc-advising").last_called_visit_id == history[0]["id"]
 
 
